@@ -201,7 +201,7 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 			}
 			var resp struct {
 				State bool            `json:"state"`
-				ErrNo int             `json:"errNo"`
+				ErrNo json.RawMessage `json:"errNo"`
 				Error string          `json:"error"`
 				Count int             `json:"count"`
 				Data  []raw115WebItem `json:"data"`
@@ -210,21 +210,23 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 				return fmt.Errorf("decode 115 files list: %w", err)
 			}
 			if !resp.State {
-				return fmt.Errorf("115 files list error (%d): %s", resp.ErrNo, resp.Error)
+				return fmt.Errorf("115 files list error (%d): %s", rawToInt(resp.ErrNo), resp.Error)
 			}
 
 			for _, it := range resp.Data {
 				if it.Name == "" {
 					continue
 				}
+				fid := rawToString(it.FID)
+				itemCID := rawToString(it.CID)
 				// Directory has cid != "" and fid == ""
-				isDir := it.FID == ""
+				isDir := fid == ""
 				if ignoreTrash && isDir && it.Name == TrashDirName {
 					continue
 				}
-				nodeID := it.FID
+				nodeID := fid
 				if isDir {
-					nodeID = it.CID
+					nodeID = itemCID
 				}
 				relPath := path.Clean("/" + path.Join(relDir, it.Name))
 				parent := cid
@@ -232,7 +234,7 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 					parent = "/"
 				}
 				modTime := time.Now().UTC().Format(time.RFC3339)
-				if ts, err := strconv.ParseInt(it.Time, 10, 64); err == nil && ts > 0 {
+				if ts := rawToInt(it.Time); ts > 0 {
 					modTime = time.Unix(ts, 0).UTC().Format(time.RFC3339)
 				}
 				out = append(out, tsp.FileNode{
@@ -240,7 +242,7 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 					ParentID: parent,
 					RelPath:  relPath,
 					Name:     it.Name,
-					Size:     it.Size,
+					Size:     rawToInt(it.Size),
 					SHA1:     strings.ToLower(it.SHA1),
 					IsDir:    isDir,
 					ModTime:  modTime,
@@ -265,13 +267,30 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 	return out, nil
 }
 
+func rawToInt(raw json.RawMessage) int64 {
+	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if s == "" || s == "null" {
+		return 0
+	}
+	v, _ := strconv.ParseInt(s, 10, 64)
+	return v
+}
+
+func rawToString(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	return strings.Trim(s, `"`)
+}
+
 type raw115WebItem struct {
-	FID  string `json:"fid"`
-	CID  string `json:"cid"`
-	Name string `json:"n"`
-	Size int64  `json:"s"`
-	SHA1 string `json:"sha"`
-	Time string `json:"te"`
+	FID  json.RawMessage `json:"fid"`
+	CID  json.RawMessage `json:"cid"`
+	Name string          `json:"n"`
+	Size json.RawMessage `json:"s"`
+	SHA1 string          `json:"sha"`
+	Time json.RawMessage `json:"te"`
 }
 
 func (w *webClient) Mkdir(parentID, name string) (string, bool, error) {
@@ -284,7 +303,7 @@ func (w *webClient) Mkdir(parentID, name string) (string, bool, error) {
 	}
 	var resp struct {
 		State bool            `json:"state"`
-		ErrNo int             `json:"errno"`
+		ErrNo json.RawMessage `json:"errno"`
 		Error string          `json:"error"`
 		CID   json.RawMessage `json:"cid"`
 	}
@@ -292,10 +311,10 @@ func (w *webClient) Mkdir(parentID, name string) (string, bool, error) {
 		return "", false, err
 	}
 	if resp.State {
-		return strings.Trim(string(resp.CID), `"`), false, nil
+		return rawToString(resp.CID), false, nil
 	}
 	// errno 20004 = folder already exists
-	if resp.ErrNo == 20004 {
+	if rawToInt(resp.ErrNo) == 20004 {
 		// Look up existing child dir ID
 		nodes, listErr := w.listSingleLevel(w.normCID(parentID))
 		if listErr == nil {
@@ -307,7 +326,7 @@ func (w *webClient) Mkdir(parentID, name string) (string, bool, error) {
 		}
 		return "", true, fmt.Errorf("folder %q already exists but could not resolve cid", name)
 	}
-	return "", false, fmt.Errorf("115 mkdir error (%d): %s", resp.ErrNo, resp.Error)
+	return "", false, fmt.Errorf("115 mkdir error (%d): %s", rawToInt(resp.ErrNo), resp.Error)
 }
 
 func (w *webClient) listSingleLevel(cid string) ([]tsp.FileNode, error) {
@@ -330,10 +349,12 @@ func (w *webClient) listSingleLevel(cid string) ([]tsp.FileNode, error) {
 	}
 	var out []tsp.FileNode
 	for _, it := range resp.Data {
-		isDir := it.FID == ""
-		id := it.FID
+		fid := rawToString(it.FID)
+		itemCID := rawToString(it.CID)
+		isDir := fid == ""
+		id := fid
 		if isDir {
-			id = it.CID
+			id = itemCID
 		}
 		out = append(out, tsp.FileNode{NodeID: id, Name: it.Name, IsDir: isDir})
 	}
@@ -364,7 +385,7 @@ func (w *webClient) BatchMove(nodeIDs []string, dstParentID string) error {
 		for idx, id := range nodeIDs[i:end] {
 			form.Set(fmt.Sprintf("fid[%d]", idx), id)
 		}
-		raw, err := w.do(http.MethodPost, webAPIBase+"/rb/move", form)
+		raw, err := w.do(http.MethodPost, webAPIBase+"/files/move", form)
 		if err != nil {
 			return err
 		}
