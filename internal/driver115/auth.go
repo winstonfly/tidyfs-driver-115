@@ -110,7 +110,7 @@ type qrLoginResp struct {
 // saves the resulting independent-device session cookie to sessionPath.
 func LoginWithQRCode(appType, sessionPath string, out io.Writer) (*Session, error) {
 	if appType == "" {
-		appType = "alipaymini" // Independent channel: won't kick tv (zinora), mobile App, or web
+		appType = "mac" // Independent macOS desktop channel (won't kick tv/zinora, mobile App, or web)
 	}
 	client := &http.Client{Timeout: 35 * time.Second}
 
