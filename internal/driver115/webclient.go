@@ -25,6 +25,7 @@ type webClient struct {
 	sessionPath string
 	rootCID     string
 	maxPages    int
+	maxDepth    int // 1 = current dir only (default), 0 = unlimited recursion
 	http        *http.Client
 	limiter     *rateLimiter
 }
@@ -187,8 +188,8 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 		maxPages = 50
 	}
 
-	var walk func(cid, relDir string) error
-	walk = func(cid, relDir string) error {
+	var walk func(cid, relDir string, depth int) error
+	walk = func(cid, relDir string, depth int) error {
 		offset := 0
 		const limit = 200
 		for {
@@ -258,8 +259,8 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 					IsDir:    isDir,
 					ModTime:  modTime,
 				})
-				if isDir && nodeID != "" {
-					if err := walk(nodeID, relPath); err != nil {
+				if isDir && nodeID != "" && (w.maxDepth == 0 || depth < w.maxDepth) {
+					if err := walk(nodeID, relPath, depth+1); err != nil {
 						return err
 					}
 				}
@@ -272,7 +273,7 @@ func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 		}
 		return nil
 	}
-	if err := walk(w.rootCID, "/"); err != nil {
+	if err := walk(w.rootCID, "/", 1); err != nil {
 		return nil, err
 	}
 	return out, nil

@@ -62,6 +62,7 @@ type Driver struct {
 	baseURL       string
 	allowRootScan bool
 	maxListPages  int
+	maxDepth      int // Default 1 (current folder only, 0.5s & anti-risk); 0 = unlimited recursion
 	http          *http.Client
 	limiter       *rateLimiter
 	web           *webClient
@@ -135,6 +136,13 @@ func (d *Driver) Handshake(cfg map[string]any) (tsp.HandshakeResult, error) {
 	d.rootCID = stringVal(cfg, "root_cid", "0")
 	d.allowRootScan = boolVal(cfg, "allow_root_scan", false)
 	d.maxListPages = intVal(cfg, "max_list_pages", 50)
+	// Default max_depth=1 for instant 1-request listing (pass max_depth=0 for deep recursion)
+	d.maxDepth = 1
+	if v, ok := cfg["max_depth"]; ok && v != nil {
+		if f, ok := v.(float64); ok && f >= 0 {
+			d.maxDepth = int(f)
+		}
+	}
 	qps := floatVal(cfg, "qps", 1.5)
 	// Safety guardrail: clamp QPS <= 2.0 unless unsafe_qps is explicitly enabled
 	if qps > 2.0 && !boolVal(cfg, "unsafe_qps", false) {
@@ -179,6 +187,7 @@ func (d *Driver) Handshake(cfg map[string]any) (tsp.HandshakeResult, error) {
 
 	d.web = newWebClient(cookie, d.rootCID, sessPath, qps)
 	d.web.maxPages = d.maxListPages
+	d.web.maxDepth = d.maxDepth
 	return tsp.HandshakeResult{
 		ProtocolVersion: "1.0",
 		Name:            "tidyfs-driver-115 (qr-session)",
