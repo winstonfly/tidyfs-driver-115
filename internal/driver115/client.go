@@ -57,13 +57,15 @@ func (r *rateLimiter) Wait() {
 // Driver implements tsp.Driver for 115 Cloud OpenAPI, with an optional
 // local ID-based mock backend (cfg["mock_root"]) for offline testing.
 type Driver struct {
-	token   string
-	rootCID string
-	baseURL string
-	http    *http.Client
-	limiter *rateLimiter
-	web     *webClient
-	mock    *mockIDStore
+	token         string
+	rootCID       string
+	baseURL       string
+	allowRootScan bool
+	maxListPages  int
+	http          *http.Client
+	limiter       *rateLimiter
+	web           *webClient
+	mock          *mockIDStore
 }
 
 func New() *Driver {
@@ -85,6 +87,24 @@ func floatVal(m map[string]any, key string, fallback float64) float64 {
 	if v, ok := m[key]; ok && v != nil {
 		if f, ok := v.(float64); ok && f > 0 {
 			return f
+		}
+	}
+	return fallback
+}
+
+func boolVal(m map[string]any, key string, fallback bool) bool {
+	if v, ok := m[key]; ok && v != nil {
+		if b, ok := v.(bool); ok {
+			return b
+		}
+	}
+	return fallback
+}
+
+func intVal(m map[string]any, key string, fallback int) int {
+	if v, ok := m[key]; ok && v != nil {
+		if f, ok := v.(float64); ok && f > 0 {
+			return int(f)
 		}
 	}
 	return fallback
@@ -113,7 +133,14 @@ func (d *Driver) Handshake(cfg map[string]any) (tsp.HandshakeResult, error) {
 	}
 
 	d.rootCID = stringVal(cfg, "root_cid", "0")
+	d.allowRootScan = boolVal(cfg, "allow_root_scan", false)
+	d.maxListPages = intVal(cfg, "max_list_pages", 50)
 	qps := floatVal(cfg, "qps", 1.5)
+	// Safety guardrail: clamp QPS <= 2.0 unless unsafe_qps is explicitly enabled
+	if qps > 2.0 && !boolVal(cfg, "unsafe_qps", false) {
+		fmt.Fprintf(os.Stderr, "[tidyfs-driver-115] 安全护栏: qps=%.1f 过高，已自动钳制为 2.0 防风控\n", qps)
+		qps = 2.0
+	}
 
 	// Priority 1: Official 115 OpenAPI Bearer token
 	d.token = stringVal(cfg, "token", os.Getenv("TIDYFS_115_TOKEN"))
@@ -151,6 +178,7 @@ func (d *Driver) Handshake(cfg map[string]any) (tsp.HandshakeResult, error) {
 	}
 
 	d.web = newWebClient(cookie, d.rootCID, sessPath, qps)
+	d.web.maxPages = d.maxListPages
 	return tsp.HandshakeResult{
 		ProtocolVersion: "1.0",
 		Name:            "tidyfs-driver-115 (qr-session)",
@@ -247,6 +275,9 @@ func (d *Driver) apiCall(method, endpoint string, params map[string]string, out 
 func (d *Driver) List(computeSHA1, ignoreTrash bool) ([]tsp.FileNode, error) {
 	if d.mock != nil {
 		return d.mock.List(ignoreTrash)
+	}
+	if d.rootCID == "0" && !d.allowRootScan {
+		return nil, fmt.Errorf("安全护栏已拦截：禁止对 115 根目录 (cid=0) 全盘递归扫描以防风控。请改用具体子目录别名（如 my115_inbox: / my115_movies:），或在 config.yaml 中显式设置 allow_root_scan: true")
 	}
 	if d.web != nil {
 		return d.web.List(ignoreTrash)

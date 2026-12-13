@@ -24,6 +24,7 @@ type webClient struct {
 	cookie      string
 	sessionPath string
 	rootCID     string
+	maxPages    int
 	http        *http.Client
 	limiter     *rateLimiter
 }
@@ -180,11 +181,21 @@ func (w *webClient) CheckAuth() (string, error) {
 
 func (w *webClient) List(ignoreTrash bool) ([]tsp.FileNode, error) {
 	var out []tsp.FileNode
+	pagesFetched := 0
+	maxPages := w.maxPages
+	if maxPages <= 0 {
+		maxPages = 50
+	}
+
 	var walk func(cid, relDir string) error
 	walk = func(cid, relDir string) error {
 		offset := 0
 		const limit = 200
 		for {
+			pagesFetched++
+			if pagesFetched > maxPages {
+				return fmt.Errorf("安全护栏已熔断：单次扫描已超过 %d 页（约 %d 个条目），为防 115 风控已自动停止。请改用更细的子目录 CID，或在 config.yaml 调大 max_list_pages", maxPages, maxPages*limit)
+			}
 			q := url.Values{}
 			q.Set("aid", "1")
 			q.Set("cid", cid)
