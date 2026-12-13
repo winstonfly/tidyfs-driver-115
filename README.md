@@ -4,7 +4,7 @@ Official Go reference **TSP v1** storage driver plugin for [tidyfs](https://gith
 
 ## Features
 
-- **115 App QR-Code Login (`login`)**: Scan a compact terminal QR code with the official 115 mobile App (`--app tv` by default so it won't kick your mobile/web session); saves session with `0600` permissions to `~/.tidyfs/115-session.json`.
+- **115 App QR-Code Login (`login`)**: Scan a compact terminal QR code with the official 115 mobile App (`--app alipaymini` by default so it won't kick `tv`, mobile, or web sessions); saves session with `0600` permissions to `~/.tidyfs/115-session.json` and automatically persists rotated `Set-Cookie` headers.
 - **Zero-friction Auth Priority**: OpenAPI Bearer Token → Explicit Cookie → Saved QR Session.
 - **Built-in Token-Bucket Rate Limiter & Backoff**: Protects your 115 account from rate-limit triggers.
 - **ID-based (`fid`/`cid`) Semantics & `batch_move`**.

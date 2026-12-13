@@ -9,6 +9,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/winstonfly/tidyfs-driver-115/internal/tsp"
@@ -16,23 +17,27 @@ import (
 
 const webAPIBase = "https://webapi.115.com"
 
-// webClient operates 115 Cloud via QR-scanned or pasted Cookie session (webapi.115.com).
+// webClient operates 115 Cloud via QR-scanned or pasted Cookie session (webapi.115.com)
+// and persists rotated Set-Cookie values back to the session file automatically.
 type webClient struct {
-	cookie  string
-	rootCID string
-	http    *http.Client
-	limiter *rateLimiter
+	mu          sync.Mutex
+	cookie      string
+	sessionPath string
+	rootCID     string
+	http        *http.Client
+	limiter     *rateLimiter
 }
 
-func newWebClient(cookie, rootCID string, qps float64) *webClient {
+func newWebClient(cookie, rootCID, sessionPath string, qps float64) *webClient {
 	if rootCID == "" {
 		rootCID = "0"
 	}
 	return &webClient{
-		cookie:  cookie,
-		rootCID: rootCID,
-		http:    &http.Client{Timeout: 45 * time.Second},
-		limiter: newRateLimiter(qps),
+		cookie:      cookie,
+		sessionPath: sessionPath,
+		rootCID:     rootCID,
+		http:        &http.Client{Timeout: 45 * time.Second},
+		limiter:     newRateLimiter(qps),
 	}
 }
 
@@ -56,7 +61,10 @@ func (w *webClient) do(method, rawURL string, form url.Values) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Cookie", w.cookie)
+		w.mu.Lock()
+		curCookie := w.cookie
+		w.mu.Unlock()
+		req.Header.Set("Cookie", curCookie)
 		req.Header.Set("User-Agent", defaultUserAgent)
 		req.Header.Set("Referer", "https://115.com/")
 		req.Header.Set("Accept", "application/json")
@@ -70,6 +78,7 @@ func (w *webClient) do(method, rawURL string, form url.Values) ([]byte, error) {
 			time.Sleep(time.Duration(600*(1<<attempt)) * time.Millisecond)
 			continue
 		}
+		w.mergeSetCookies(resp.Cookies())
 		raw, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 
@@ -86,9 +95,68 @@ func (w *webClient) do(method, rawURL string, form url.Values) ([]byte, error) {
 	return nil, lastErr
 }
 
+// mergeSetCookies captures rotated 115 auth cookies (UID/CID/SEID/KID) from
+// responses and persists them back to the session file for seamless keep-alive.
+func (w *webClient) mergeSetCookies(incoming []*http.Cookie) {
+	if len(incoming) == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	kv := make(map[string]string)
+	var order []string
+	for _, part := range strings.Split(w.cookie, ";") {
+		part = strings.TrimSpace(part)
+		if idx := strings.IndexByte(part, '='); idx > 0 {
+			k := strings.TrimSpace(part[:idx])
+			v := strings.TrimSpace(part[idx+1:])
+			if _, seen := kv[k]; !seen {
+				order = append(order, k)
+			}
+			kv[k] = v
+		}
+	}
+
+	changed := false
+	for _, c := range incoming {
+		k := strings.TrimSpace(c.Name)
+		v := strings.TrimSpace(c.Value)
+		if k == "" || v == "" || v == "deleted" {
+			continue
+		}
+		if k != "UID" && k != "CID" && k != "SEID" && k != "KID" {
+			continue
+		}
+		if kv[k] != v {
+			if _, seen := kv[k]; !seen {
+				order = append(order, k)
+			}
+			kv[k] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+
+	var pairs []string
+	for _, k := range order {
+		pairs = append(pairs, k+"="+kv[k])
+	}
+	w.cookie = strings.Join(pairs, "; ")
+
+	if w.sessionPath != "" {
+		if sess, err := LoadSession(w.sessionPath); err == nil {
+			sess.Cookie = w.cookie
+			_ = SaveSession(w.sessionPath, sess)
+		}
+	}
+}
+
 // CheckCookieAuth validates a 115 cookie string against my.115.com.
 func CheckCookieAuth(cookie string) (string, error) {
-	return newWebClient(cookie, "0", 1.5).CheckAuth()
+	return newWebClient(cookie, "0", "", 1.5).CheckAuth()
 }
 
 func (w *webClient) CheckAuth() (string, error) {

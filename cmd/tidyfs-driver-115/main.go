@@ -33,7 +33,7 @@ func main() {
 
 func runLogin(args []string) {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	appType := fs.String("app", "tv", "115 login client type: tv (recommended, no kick), web, alipaymini, wechatmini, harmony")
+	appType := fs.String("app", "alipaymini", "115 login client type: alipaymini (default, avoids tv/web/mobile conflict), wechatmini, harmony, tv, web")
 	sessionPath := fs.String("session", "", "Custom session file path (default ~/.tidyfs/115-session.json)")
 	_ = fs.Parse(args)
 
@@ -81,6 +81,6 @@ func printUsage() {
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  tidyfs-driver-115                 Start TSP v1 JSON-RPC stdio server (called by tidyfs)")
-	fmt.Println("  tidyfs-driver-115 login [--app tv]  Scan QR code with 115 mobile App to login")
+	fmt.Println("  tidyfs-driver-115 login [--app alipaymini]  Scan QR code with 115 mobile App to login")
 	fmt.Println("  tidyfs-driver-115 status            Check saved 115 session status")
 }

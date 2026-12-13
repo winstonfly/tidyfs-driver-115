@@ -137,8 +137,11 @@ func (d *Driver) Handshake(cfg map[string]any) (tsp.HandshakeResult, error) {
 
 	// Priority 2: Explicit cookie or saved QR-login session (~/.tidyfs/115-session.json)
 	cookie := stringVal(cfg, "cookie", os.Getenv("TIDYFS_115_COOKIE"))
+	sessPath := stringVal(cfg, "session_path", "")
 	if cookie == "" {
-		sessPath := stringVal(cfg, "session_path", "")
+		if sessPath == "" {
+			sessPath, _ = DefaultSessionPath()
+		}
 		if sess, err := LoadSession(sessPath); err == nil {
 			cookie = sess.Cookie
 		}
@@ -147,7 +150,7 @@ func (d *Driver) Handshake(cfg map[string]any) (tsp.HandshakeResult, error) {
 		return tsp.HandshakeResult{}, fmt.Errorf("not logged in to 115: run `tidyfs-driver-115 login` to scan QR code, or provide config.cookie / config.token")
 	}
 
-	d.web = newWebClient(cookie, d.rootCID, qps)
+	d.web = newWebClient(cookie, d.rootCID, sessPath, qps)
 	return tsp.HandshakeResult{
 		ProtocolVersion: "1.0",
 		Name:            "tidyfs-driver-115 (qr-session)",
