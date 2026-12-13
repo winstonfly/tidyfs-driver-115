@@ -385,6 +385,13 @@ func (w *webClient) Move(nodeID, dstParentID, newName string) (string, error) {
 	return nodeID, nil
 }
 
+func is115BusyErr(msg string) bool {
+	return strings.Contains(msg, "尚未执行完成") ||
+		strings.Contains(msg, "请稍后再试") ||
+		strings.Contains(msg, "正在操作") ||
+		strings.Contains(msg, "稍后")
+}
+
 func (w *webClient) BatchMove(nodeIDs []string, dstParentID string) error {
 	pid := w.normCID(dstParentID)
 	for i := 0; i < len(nodeIDs); i += 100 {
@@ -397,16 +404,29 @@ func (w *webClient) BatchMove(nodeIDs []string, dstParentID string) error {
 		for idx, id := range nodeIDs[i:end] {
 			form.Set(fmt.Sprintf("fid[%d]", idx), id)
 		}
-		raw, err := w.do(http.MethodPost, webAPIBase+"/files/move", form)
-		if err != nil {
-			return err
+		var lastErr error
+		for attempt := 0; attempt <= 5; attempt++ {
+			raw, err := w.do(http.MethodPost, webAPIBase+"/files/move", form)
+			if err != nil {
+				return err
+			}
+			var resp struct {
+				State bool   `json:"state"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(raw, &resp); err == nil && !resp.State {
+				lastErr = fmt.Errorf("115 move error: %s", resp.Error)
+				if is115BusyErr(resp.Error) && attempt < 5 {
+					time.Sleep(time.Duration(2*(attempt+1)) * time.Second)
+					continue
+				}
+				return lastErr
+			}
+			lastErr = nil
+			break
 		}
-		var resp struct {
-			State bool   `json:"state"`
-			Error string `json:"error"`
-		}
-		if err := json.Unmarshal(raw, &resp); err == nil && !resp.State {
-			return fmt.Errorf("115 move error: %s", resp.Error)
+		if lastErr != nil {
+			return lastErr
 		}
 	}
 	return nil
@@ -415,18 +435,25 @@ func (w *webClient) BatchMove(nodeIDs []string, dstParentID string) error {
 func (w *webClient) Rename(nodeID, newName string) (string, error) {
 	form := url.Values{}
 	form.Set(fmt.Sprintf("files_new_name[%s]", nodeID), newName)
-	raw, err := w.do(http.MethodPost, webAPIBase+"/files/batch_rename", form)
-	if err != nil {
-		return "", err
+	for attempt := 0; attempt <= 5; attempt++ {
+		raw, err := w.do(http.MethodPost, webAPIBase+"/files/batch_rename", form)
+		if err != nil {
+			return "", err
+		}
+		var resp struct {
+			State bool   `json:"state"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &resp); err == nil && !resp.State {
+			if is115BusyErr(resp.Error) && attempt < 5 {
+				time.Sleep(time.Duration(2*(attempt+1)) * time.Second)
+				continue
+			}
+			return "", fmt.Errorf("115 rename error: %s", resp.Error)
+		}
+		return nodeID, nil
 	}
-	var resp struct {
-		State bool   `json:"state"`
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(raw, &resp); err == nil && !resp.State {
-		return "", fmt.Errorf("115 rename error: %s", resp.Error)
-	}
-	return nodeID, nil
+	return "", fmt.Errorf("115 rename timed out waiting for upstream lock")
 }
 
 func (w *webClient) Remove(nodeID string) error {
