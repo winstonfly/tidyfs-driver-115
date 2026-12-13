@@ -62,6 +62,7 @@ type Driver struct {
 	baseURL string
 	http    *http.Client
 	limiter *rateLimiter
+	web     *webClient
 	mock    *mockIDStore
 }
 
@@ -111,24 +112,52 @@ func (d *Driver) Handshake(cfg map[string]any) (tsp.HandshakeResult, error) {
 		}, nil
 	}
 
-	d.token = stringVal(cfg, "token", os.Getenv("TIDYFS_115_TOKEN"))
-	if d.token == "" {
-		return tsp.HandshakeResult{}, fmt.Errorf("missing 115 access token (set config.token or TIDYFS_115_TOKEN)")
-	}
 	d.rootCID = stringVal(cfg, "root_cid", "0")
-	d.baseURL = strings.TrimRight(stringVal(cfg, "base_url", DefaultBaseURL), "/")
-	d.limiter = newRateLimiter(floatVal(cfg, "qps", 1.5))
+	qps := floatVal(cfg, "qps", 1.5)
 
+	// Priority 1: Official 115 OpenAPI Bearer token
+	d.token = stringVal(cfg, "token", os.Getenv("TIDYFS_115_TOKEN"))
+	if d.token != "" {
+		d.baseURL = strings.TrimRight(stringVal(cfg, "base_url", DefaultBaseURL), "/")
+		d.limiter = newRateLimiter(qps)
+		return tsp.HandshakeResult{
+			ProtocolVersion: "1.0",
+			Name:            "tidyfs-driver-115 (openapi)",
+			Version:         Version,
+			StoreID:         "115:" + d.rootCID,
+			Root:            "115://" + d.rootCID,
+			Capabilities: tsp.Capabilities{
+				IDBased:        true,
+				BatchMove:      true,
+				InstantUpload:  true,
+				ServerSideMove: true,
+			},
+		}, nil
+	}
+
+	// Priority 2: Explicit cookie or saved QR-login session (~/.tidyfs/115-session.json)
+	cookie := stringVal(cfg, "cookie", os.Getenv("TIDYFS_115_COOKIE"))
+	if cookie == "" {
+		sessPath := stringVal(cfg, "session_path", "")
+		if sess, err := LoadSession(sessPath); err == nil {
+			cookie = sess.Cookie
+		}
+	}
+	if cookie == "" {
+		return tsp.HandshakeResult{}, fmt.Errorf("not logged in to 115: run `tidyfs-driver-115 login` to scan QR code, or provide config.cookie / config.token")
+	}
+
+	d.web = newWebClient(cookie, d.rootCID, qps)
 	return tsp.HandshakeResult{
 		ProtocolVersion: "1.0",
-		Name:            "tidyfs-driver-115",
+		Name:            "tidyfs-driver-115 (qr-session)",
 		Version:         Version,
 		StoreID:         "115:" + d.rootCID,
 		Root:            "115://" + d.rootCID,
 		Capabilities: tsp.Capabilities{
 			IDBased:        true,
 			BatchMove:      true,
-			InstantUpload:  true,
+			InstantUpload:  false,
 			ServerSideMove: true,
 		},
 	}, nil
@@ -216,6 +245,9 @@ func (d *Driver) List(computeSHA1, ignoreTrash bool) ([]tsp.FileNode, error) {
 	if d.mock != nil {
 		return d.mock.List(ignoreTrash)
 	}
+	if d.web != nil {
+		return d.web.List(ignoreTrash)
+	}
 	var out []tsp.FileNode
 	var walk func(cid, relDir string) error
 	walk = func(cid, relDir string) error {
@@ -294,6 +326,9 @@ func (d *Driver) Mkdir(parentID, name string) (string, bool, error) {
 	if d.mock != nil {
 		return d.mock.Mkdir(parentID, name)
 	}
+	if d.web != nil {
+		return d.web.Mkdir(parentID, name)
+	}
 	var res struct {
 		FileID  string `json:"file_id"`
 		CID     string `json:"cid"`
@@ -317,6 +352,9 @@ func (d *Driver) Move(nodeID, dstParentID, newName string) (string, error) {
 	if d.mock != nil {
 		return d.mock.Move(nodeID, dstParentID, newName)
 	}
+	if d.web != nil {
+		return d.web.Move(nodeID, dstParentID, newName)
+	}
 	if err := d.apiCall(http.MethodPost, "/ufile/move", map[string]string{
 		"file_ids": nodeID,
 		"to_cid":   d.normCID(dstParentID),
@@ -334,6 +372,9 @@ func (d *Driver) Move(nodeID, dstParentID, newName string) (string, error) {
 func (d *Driver) BatchMove(nodeIDs []string, dstParentID string) error {
 	if d.mock != nil {
 		return d.mock.BatchMove(nodeIDs, dstParentID)
+	}
+	if d.web != nil {
+		return d.web.BatchMove(nodeIDs, dstParentID)
 	}
 	toCID := d.normCID(dstParentID)
 	for i := 0; i < len(nodeIDs); i += 100 {
@@ -355,6 +396,9 @@ func (d *Driver) Rename(nodeID, newName string) (string, error) {
 	if d.mock != nil {
 		return d.mock.Rename(nodeID, newName)
 	}
+	if d.web != nil {
+		return d.web.Rename(nodeID, newName)
+	}
 	if err := d.apiCall(http.MethodPost, "/ufile/update", map[string]string{
 		"file_id":   nodeID,
 		"file_name": newName,
@@ -367,6 +411,9 @@ func (d *Driver) Rename(nodeID, newName string) (string, error) {
 func (d *Driver) Put(parentID, name string, data []byte) (string, error) {
 	if d.mock != nil {
 		return d.mock.Put(parentID, name, data)
+	}
+	if d.web != nil {
+		return "", fmt.Errorf("fs.put in QR/Cookie mode requires OpenAPI upload token or rapid-upload; use --no-nfo for pure organize/move/rename on 115")
 	}
 	sum := sha1.Sum(data)
 	hexSum := strings.ToUpper(hex.EncodeToString(sum[:]))
@@ -425,6 +472,9 @@ func (d *Driver) Remove(nodeID string) error {
 	if d.mock != nil {
 		return d.mock.Remove(nodeID)
 	}
+	if d.web != nil {
+		return d.web.Remove(nodeID)
+	}
 	return d.apiCall(http.MethodPost, "/ufile/delete", map[string]string{
 		"file_ids": nodeID,
 	}, nil)
@@ -433,6 +483,9 @@ func (d *Driver) Remove(nodeID string) error {
 func (d *Driver) Exists(nodeID string) (bool, error) {
 	if d.mock != nil {
 		return d.mock.Exists(nodeID)
+	}
+	if d.web != nil {
+		return d.web.Exists(nodeID)
 	}
 	err := d.apiCall(http.MethodGet, "/ufile/info", map[string]string{
 		"file_id": nodeID,

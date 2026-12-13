@@ -1,18 +1,26 @@
 # tidyfs-driver-115
 
-Official Go reference **TSP v1** storage driver plugin for [tidyfs](https://github.com/winstonfly/tidyfs), connecting 115 Cloud OpenAPI with zero third-party dependencies.
+Official Go reference **TSP v1** storage driver plugin for [tidyfs](https://github.com/winstonfly/tidyfs), connecting 115 Cloud with terminal QR-code login.
 
 ## Features
 
-- **Zero-dependency single Go binary** communicating over `TSP v1` (JSON-RPC 2.0 over stdio)
-- **Built-in token-bucket rate limiter & exponential backoff** for 115 anti-risk safety
-- **ID-based (`fid`/`cid`) semantics**, `fs.batch_move` coalescing, and `fs.rapid_upload` (SHA1 + 128KB)
-- **Offline ID-based mock mode** (`mock_root`) for instant `tidyfs driver test` verification
+- **115 App QR-Code Login (`login`)**: Scan a compact terminal QR code with the official 115 mobile App (`--app tv` by default so it won't kick your mobile/web session); saves session with `0600` permissions to `~/.tidyfs/115-session.json`.
+- **Zero-friction Auth Priority**: OpenAPI Bearer Token → Explicit Cookie → Saved QR Session.
+- **Built-in Token-Bucket Rate Limiter & Backoff**: Protects your 115 account from rate-limit triggers.
+- **ID-based (`fid`/`cid`) Semantics & `batch_move`**.
+- **Offline Mock Mode (`mock_root`)**: Passes `tidyfs driver test` 7/7 offline.
 
-## Build
+## Quick Start
 
 ```bash
+# 1. Build single Go binary
 go build -o tidyfs-driver-115 ./cmd/tidyfs-driver-115
+
+# 2. Scan QR code with your 115 mobile App
+./tidyfs-driver-115 login
+
+# 3. Verify saved session
+./tidyfs-driver-115 status
 ```
 
 ## Configure in `~/.tidyfs/config.yaml`
@@ -22,22 +30,14 @@ remotes:
   my115:
     driver: /path/to/tidyfs-driver-115
     config:
-      token: "${TIDYFS_115_TOKEN}"
-      root_cid: "0"
+      root_cid: "0"   # Replace with a test folder CID first
       qps: 1.5
 ```
 
 Then manage 115 directly through `tidyfs`:
 
 ```bash
-tidyfs my115:                              # Claude-style interactive TUI
-tidyfs watch my115: --pack media --interval 60
-tidyfs sync /local/movies my115: --organize media
-tidyfs find 流浪地球
-```
-
-## Verify with `tidyfs driver test`
-
-```bash
-tidyfs driver test "./tidyfs-driver-115" --config '{"mock_root":"/tmp/115-mock"}'
+tidyfs my115:                                  # Claude-style interactive TUI
+tidyfs watch my115: --pack media --interval 60 # Background low-frequency auto-organizer
+tidyfs find 流浪地球                            # 0-API, 1ms local fuzzy search
 ```
